@@ -1,0 +1,453 @@
+"use client";
+
+import { useParams } from "next/navigation";
+import { useState, useEffect, useCallback } from "react";
+import { mockTranscript, mockInsights } from "@/lib/mock-data";
+import { TranscriptView } from "@/components/recordings/TranscriptView";
+import { RecordingChat } from "@/components/chat/RecordingChat";
+import {
+  Calendar,
+  FileText,
+  Sparkles,
+  Download,
+  Trash2,
+  Loader2,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
+import { deleteRecording } from "@/lib/api";
+import { GlassCard } from "@/components/ui/GlassCard";
+import jsPDF from "jspdf";
+
+interface RecordingDetail {
+  id: string;
+  title: string;
+  date: string;
+  duration: number;
+  status: string;
+  participants: string[];
+}
+
+export default function RecordingDetailPage() {
+  const params = useParams();
+  const id = params.id as string;
+  const router = useRouter();
+
+  const [recording, setRecording] = useState<RecordingDetail | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [transcript, setTranscript] = useState<any[]>([]);
+  const [insights, setInsights] = useState<any>(null);
+  const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    const fetchData = async () => {
+      try {
+        const token = localStorage.getItem("access_token");
+        const apiUrl =
+          process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+        const headers = { Authorization: `Bearer ${token}` };
+
+        const [recRes, transRes, insRes] = await Promise.all([
+          fetch(`${apiUrl}/api/v1/recordings/${id}`, { headers }),
+          fetch(`${apiUrl}/api/v1/recordings/${id}/transcript`, {
+            headers,
+          }).catch(() => null),
+          fetch(`${apiUrl}/api/v1/insights/recording/${id}`, { headers }).catch(
+            () => null,
+          ),
+        ]);
+
+        if (recRes.ok) {
+          setRecording(await recRes.json());
+        }
+        if (transRes && transRes.ok) {
+          setTranscript(await transRes.json());
+        }
+        if (insRes && insRes.ok) {
+          setInsights(await insRes.json());
+        }
+      } catch (err) {
+        console.error("Failed to fetch recording details:", err);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    if (id) {
+      fetchData();
+    }
+  }, [id]);
+
+  const handleDelete = async () => {
+    if (
+      !confirm(
+        "Are you sure you want to delete this recording? This action cannot be undone.",
+      )
+    ) {
+      return;
+    }
+
+    setIsDeleting(true);
+    try {
+      await deleteRecording(id);
+      router.push("/recordings");
+    } catch (err) {
+      console.error("Failed to delete recording:", err);
+      alert("Failed to delete recording");
+      setIsDeleting(false);
+    }
+  };
+
+  const displayInsights = insights || mockInsights;
+  const displayTranscript = transcript.length > 0 ? transcript : mockTranscript;
+
+  const handleExportPDF = useCallback(() => {
+    if (!recording) return;
+    setIsExporting(true);
+
+    try {
+      const doc = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+      });
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 20;
+      const contentWidth = pageWidth - margin * 2;
+      let y = 0;
+
+      // Colors
+      const cyanR = 6,
+        cyanG = 182,
+        cyanB = 212;
+      const darkBg = [15, 23, 42] as const;
+      const white = [255, 255, 255] as const;
+      const lightGray = [148, 163, 184] as const;
+
+      // Helper: check if we need a new page
+      const checkPage = (needed: number) => {
+        if (y + needed > pageHeight - margin) {
+          doc.addPage();
+          y = margin;
+        }
+      };
+
+      // ── Header Bar ──
+      doc.setFillColor(darkBg[0], darkBg[1], darkBg[2]);
+      doc.rect(0, 0, pageWidth, 45, "F");
+
+      // Accent line
+      doc.setFillColor(cyanR, cyanG, cyanB);
+      doc.rect(0, 45, pageWidth, 1.5, "F");
+
+      // Title
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(20);
+      doc.setTextColor(white[0], white[1], white[2]);
+      const titleLines = doc.splitTextToSize(recording.title, contentWidth);
+      doc.text(titleLines, margin, 18);
+
+      // Meta info
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(10);
+      doc.setTextColor(lightGray[0], lightGray[1], lightGray[2]);
+      const dateStr = new Date(recording.date || new Date()).toLocaleDateString(
+        "en-US",
+        {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+        },
+      );
+      doc.text(`Date: ${dateStr}`, margin, 35);
+      doc.text(`Status: ${recording.status}`, margin + 90, 35);
+
+      // Branding
+      doc.setFontSize(9);
+      doc.setTextColor(cyanR, cyanG, cyanB);
+      doc.text("Generated by Voxa AI", pageWidth - margin, 35, {
+        align: "right",
+      });
+
+      y = 55;
+
+      // ── Section: AI Summary ──
+      if (displayInsights?.summary) {
+        // Section heading
+        doc.setFillColor(cyanR, cyanG, cyanB);
+        doc.rect(margin, y, 3, 7, "F");
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(14);
+        doc.setTextColor(30, 41, 59);
+        doc.text("AI Summary", margin + 6, y + 5.5);
+        y += 14;
+
+        // Summary text
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(10);
+        doc.setTextColor(51, 65, 85);
+        const summaryLines = doc.splitTextToSize(
+          displayInsights.summary,
+          contentWidth,
+        );
+        for (const line of summaryLines) {
+          checkPage(6);
+          doc.text(line, margin, y);
+          y += 5;
+        }
+        y += 3;
+
+        // Tags
+        const tags: string[] = displayInsights.tags || [];
+        if (tags.length > 0) {
+          checkPage(10);
+          doc.setFontSize(8);
+          doc.setTextColor(100, 116, 139);
+          doc.text("Tags:", margin, y);
+          let tagX = margin + 12;
+          for (const tag of tags) {
+            const tagWidth = doc.getStringUnitWidth(tag) * 8 * 0.352778 + 6;
+            if (tagX + tagWidth > pageWidth - margin) {
+              tagX = margin;
+              y += 7;
+              checkPage(7);
+            }
+            // Tag pill background
+            doc.setFillColor(241, 245, 249);
+            doc.roundedRect(tagX, y - 3.5, tagWidth, 5.5, 2, 2, "F");
+            doc.setFontSize(7);
+            doc.setTextColor(71, 85, 105);
+            doc.text(tag, tagX + 3, y);
+            tagX += tagWidth + 3;
+          }
+          y += 10;
+        }
+
+        y += 5;
+      }
+
+      // ── Section: Transcript ──
+      checkPage(20);
+      doc.setFillColor(cyanR, cyanG, cyanB);
+      doc.rect(margin, y, 3, 7, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(14);
+      doc.setTextColor(30, 41, 59);
+      doc.text("Transcript", margin + 6, y + 5.5);
+      y += 14;
+
+      if (displayTranscript && displayTranscript.length > 0) {
+        for (const segment of displayTranscript) {
+          checkPage(15);
+
+          // Speaker name
+          const speaker = segment.speaker || "Speaker";
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(9);
+          doc.setTextColor(cyanR, cyanG, cyanB);
+          doc.text(speaker, margin, y);
+
+          // Timestamp
+          if (segment.startTime !== undefined) {
+            const mins = Math.floor(segment.startTime / 60);
+            const secs = Math.floor(segment.startTime % 60);
+            const timestamp = `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8);
+            doc.setTextColor(148, 163, 184);
+            doc.text(timestamp, pageWidth - margin, y, { align: "right" });
+          }
+
+          y += 5;
+
+          // Text content
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(10);
+          doc.setTextColor(51, 65, 85);
+          const textLines = doc.splitTextToSize(
+            segment.text || "",
+            contentWidth,
+          );
+          for (const line of textLines) {
+            checkPage(6);
+            doc.text(line, margin, y);
+            y += 5;
+          }
+
+          y += 4;
+        }
+      } else {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(10);
+        doc.setTextColor(148, 163, 184);
+        doc.text("No transcript available.", margin, y);
+        y += 8;
+      }
+
+      // ── Footer on every page ──
+      const totalPages = doc.getNumberOfPages();
+      for (let i = 1; i <= totalPages; i++) {
+        doc.setPage(i);
+        doc.setFontSize(8);
+        doc.setTextColor(148, 163, 184);
+        doc.text(
+          `Voxa AI — Page ${i} of ${totalPages}`,
+          pageWidth / 2,
+          pageHeight - 10,
+          { align: "center" },
+        );
+        // Bottom accent line
+        doc.setFillColor(cyanR, cyanG, cyanB);
+        doc.rect(0, pageHeight - 3, pageWidth, 0.5, "F");
+      }
+
+      // Save
+      const safeTitle = recording.title
+        .replace(/[^a-zA-Z0-9 ]/g, "")
+        .replace(/\s+/g, "_")
+        .substring(0, 50);
+      doc.save(`Voxa_${safeTitle}.pdf`);
+    } catch (err) {
+      console.error("Failed to export PDF:", err);
+      alert("Failed to export PDF. Please try again.");
+    } finally {
+      setIsExporting(false);
+    }
+  }, [recording, displayInsights, displayTranscript]);
+
+  if (isLoading) {
+    return (
+      <div className="flex h-[50vh] items-center justify-center text-slate-400">
+        <div className="animate-pulse flex flex-col items-center">
+          <div className="w-8 h-8 rounded-full border-t-2 border-cyan-500 animate-spin mb-4"></div>
+          Loading recording details...
+        </div>
+      </div>
+    );
+  }
+
+  if (!recording) {
+    return (
+      <div className="flex h-[50vh] items-center justify-center text-slate-400">
+        Recording not found.
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-8 pb-10">
+      {/* Header Section */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
+        <div>
+          <div className="flex items-center gap-3 mb-2">
+            <h1 className="text-3xl font-bold text-white">{recording.title}</h1>
+            <span
+              className={`text-xs font-medium px-2.5 py-1 rounded-full ${
+                recording.status === "completed"
+                  ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                  : "bg-amber-500/10 text-amber-400 border border-amber-500/20 animate-pulse"
+              }`}
+            >
+              {recording.status === "completed" ? "Analyzed" : "Processing..."}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-sm text-slate-400">
+            <div className="flex items-center gap-1.5">
+              <Calendar className="w-4 h-4" />
+              {new Date(recording.date || new Date()).toLocaleDateString(
+                "en-US",
+                {
+                  month: "long",
+                  day: "numeric",
+                  year: "numeric",
+                },
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 w-full md:w-auto">
+          <button
+            onClick={handleDelete}
+            disabled={isDeleting}
+            className="flex items-center gap-2 px-4 py-2 bg-red-500/10 border border-red-500/20 rounded-xl text-red-500 hover:bg-red-500/20 disabled:opacity-50 transition-all text-sm font-medium"
+          >
+            <Trash2 className="w-4 h-4" />{" "}
+            {isDeleting ? "Deleting..." : "Delete"}
+          </button>
+          <button
+            onClick={handleExportPDF}
+            disabled={isExporting}
+            className="flex items-center gap-2 px-4 py-2 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-70 text-slate-950 rounded-xl transition-all text-sm font-semibold shadow-[0_0_15px_rgba(34,211,238,0.3)]"
+          >
+            {isExporting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
+            {isExporting ? "Exporting..." : "Export PDF"}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Transcript - 8 columns */}
+        <div className="lg:col-span-8 flex flex-col gap-6">
+          <GlassCard className="p-6 h-[750px] flex flex-col min-h-0">
+            <div className="flex items-center gap-2 mb-4">
+              <FileText className="w-5 h-5 text-cyan-400" />
+              <h3 className="text-lg font-semibold text-white">Transcript</h3>
+            </div>
+            {recording.status === "completed" ? (
+              <div className="flex-1 overflow-hidden">
+                <TranscriptView
+                  transcript={displayTranscript}
+                  currentTime={0}
+                />
+              </div>
+            ) : (
+              <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">
+                Transcript will be available once processing is complete.
+              </div>
+            )}
+          </GlassCard>
+        </div>
+
+        {/* Right Column: AI Summary and Chat - 4 columns */}
+        <div className="lg:col-span-4 flex flex-col gap-6">
+          {recording.status === "completed" && (
+            <GlassCard className="p-6">
+              <div className="flex items-center gap-2 mb-4">
+                <Sparkles className="w-5 h-5 text-purple-400" />
+                <h3 className="text-lg font-semibold text-white">AI Summary</h3>
+              </div>
+              <p className="text-slate-300 text-sm leading-relaxed">
+                {displayInsights.summary}
+              </p>
+
+              <div className="flex flex-wrap gap-2 mt-4">
+                {(displayInsights.tags || []).map((tag: string, i: number) => (
+                  <span
+                    key={i}
+                    className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-white/5"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </GlassCard>
+          )}
+
+          <GlassCard
+            className={`p-0 overflow-hidden ${recording.status === "completed" ? "h-[450px]" : "h-[750px]"}`}
+          >
+            <RecordingChat recordingId={id} />
+          </GlassCard>
+        </div>
+      </div>
+    </div>
+  );
+}
